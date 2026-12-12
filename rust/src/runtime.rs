@@ -1,0 +1,52 @@
+use super::{Game, Screen};
+use horizon_client::hud::HudBatch;
+use mod_show_my_world as smw;
+use std::cell::Cell;
+thread_local! {
+ static PAUSED:Cell<bool>=const{Cell::new(false)};
+}
+pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
+    let paused = g.screen == Screen::Paused
+        && g.title.is_none()
+        && g.player.is_some()
+        && g.on("show_my_world");
+    let was = PAUSED.replace(paused);
+    if !paused || was || g.panorama.is_some() {
+        return;
+    }
+    // The single-player client also has a remote connection. Only its
+    // integrated server owns the actual folder used by the title card.
+    let id = if let Some(server) = &g.integrated {
+        smw::key(false, &server.save_folder)
+    } else if let Some(remote) = &g.remote {
+        smw::key(true, g.server_address().unwrap_or(&remote.session.address))
+    } else if let Some(folder) = g.world_root.file_name() {
+        smw::key(false, &folder.to_string_lossy())
+    } else {
+        return;
+    };
+    let Some(eye) = g.eye_position() else { return };
+    let yaw = g.yaw;
+    smw::begin(eye, move |faces| {
+        let pixels = horizon_client_render::gfx::cube_capture::equirect(
+            &faces,
+            smw::SIDE,
+            yaw,
+            smw::WIDTH,
+            smw::HEIGHT,
+        );
+        if let Err(e) = smw::store(id, pixels) {
+            log::warn!("Show My World: {e}");
+        }
+    });
+}
+pub(super) fn entry(g: &Game<'_>, batch: &mut HudBatch) {
+    if g.playing() && g.on("show_my_world") {
+        smw::panorama!(
+            &g.gui.atlas,
+            batch,
+            smw::Mode::Enter,
+            horizon_client::font::Patch
+        );
+    }
+}

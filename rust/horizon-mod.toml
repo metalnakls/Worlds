@@ -1,0 +1,55 @@
+id = "show_my_world"
+name = "Show My World"
+version = "1.3.2"
+description = "Home panorama for the selected world or server."
+license = "AGPL-3.0-only"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "1190c0f348c2ad3f603cdd45a2a977371bb9c133"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+[[native.module]]
+id = "runtime"
+file = "crates/horizon-client/src/game.rs"
+name = "show_my_world"
+source = "src/runtime.rs"
+
+[[native.mixin]]
+id = "frame"
+kind = "HEAD"
+target = "horizon_client::game::extras::Game<'_>::extras_frame"
+helper = "src/frame.rs"
+bindings = [{name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self"}, {name = "elapsed", ty = "std::time::Duration", value = "elapsed"}]
+
+
+[[native.mixin]]
+id = "entry"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::render_gui_post::Game<'_>::native_render_gui_post"
+helper = "src/entry.rs"
+bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "draw"}]
+
+[[native.mixin]]
+id = "loading"
+kind = "HEAD"
+target = "horizon_client::game::screen_backgrounds::Game<'_>::draw_level_loading_background"
+helper = "src/loading.rs"
+bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "batch"}, {name = "reason", ty = "horizon_client::level_loading::Reason", value = "reason"}]
+
+[[native.mixin]]
+id = "views"
+target = "horizon_mod_render::render::world_views"
+kind = "HEAD"
+helper = "src/views.rs"
+bindings = [{name = "views", ty = "&mut WorldViews<'_>", value = "views"}]
+
+[[native.mixin]]
+id = "read"
+target = "horizon_mod_render::render::world_view_drawn"
+kind = "HEAD"
+helper = "src/read.rs"
+bindings = [{name = "view", ty = "&mut WorldViewDrawn<'_>", value = "view"}]
