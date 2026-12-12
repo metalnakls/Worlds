@@ -17,6 +17,7 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
     let Some(id) = world_id(g) else { return };
     // Warm the outgoing texture during pause, before teardown clears the player.
     smw::select(Some(id));
+    if !smw::capture_enabled() { return; }
     let Some(eye) = g.eye_position() else { return };
     let yaw = g.yaw;
     smw::begin(eye, move |faces| {

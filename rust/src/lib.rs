@@ -10,6 +10,21 @@ use transition::{Camera, Transition};
 struct ShowMyWorld;
 #[mod_api::horizon_mod]
 impl mod_api::Hooks for ShowMyWorld {
+    fn client_tick_post(&self, host: &mut dyn mod_api::ClientHost, _: &mut mod_api::ClientTickPostEvent) {
+        if !LOADED.load(std::sync::atomic::Ordering::Relaxed) {
+            read_settings(host);
+        }
+    }
+
+    fn setting_changed(&self, host: &mut dyn mod_api::ClientHost, _: &mut mod_api::SettingChangedEvent<'_>) {
+        read_settings(host);
+    }
+
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        r.register_setting(mod_api::SettingSpec::toggle("capture", "show_my_world.setting.capture", true)).expect("capture");
+        r.register_setting(mod_api::SettingSpec::toggle("fade", "show_my_world.setting.fade", true)).expect("fade");
+    }
+
     // Horizon only dispatches this phase to registered listeners. The native
     // hook paints behind the standard save progress and leaves it in charge.
     fn closing_save_screen_draw(
@@ -168,7 +183,8 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
     if matches!(mode, Mode::Loading | Mode::Enter) && !v.joining {
         return None;
     }
-    if mode == Mode::Enter && v.transition.seconds >= 0.94 {
+    let fade = FADE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == Mode::Enter && (!fade || v.transition.seconds >= 0.94) {
         JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
         *v = Preview::default();
         return None;
@@ -202,8 +218,8 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
     let t = v.motion;
     let spin = (t / 34.2).sin() * 68.4;
     let (camera, alpha) = if v.returning {
-        let camera = transition::return_camera(t, v.live, v.saved_yaw, spin);
-        if mode == Mode::Home && t >= 0.72 {
+        let camera = transition::return_camera(if fade { t } else { 0.72 }, v.live, v.saved_yaw, spin);
+        if mode == Mode::Home && (!fade || t >= 0.72) {
             v.returning = false
         }
         (camera, 255)
@@ -214,7 +230,7 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
     } else {
         (
             Camera::new(spin, 10., 85.),
-            if mode == Mode::Home {
+            if mode == Mode::Home && fade {
                 (255. * (t / 0.25).min(1.)) as u8
             } else {
                 255
@@ -350,3 +366,18 @@ pub fn begin(eye: [f64; 3], work: impl FnOnce(Faces) + Send + 'static) {
         })
     }
 }
+
+static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn read_settings(host: &dyn mod_api::ClientHost) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(capture) = host.setting_bool("capture") else { return };
+    CAPTURE.store(capture, Relaxed);
+    FADE.store(host.setting_bool("fade").unwrap_or(true), Relaxed);
+    LOADED.store(true, Relaxed);
+}
+
+use std::sync::atomic::AtomicBool;
+static CAPTURE: AtomicBool = AtomicBool::new(true);
+static FADE: AtomicBool = AtomicBool::new(true);
+pub fn capture_enabled() -> bool { CAPTURE.load(std::sync::atomic::Ordering::Relaxed) }

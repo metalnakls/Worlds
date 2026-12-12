@@ -11,3 +11,7 @@ The saving hook paints the paused preview under Horizon’s own progress UI. The
 same camera continues on Home while the card list reloads. Test a fast local
 save and a saved-server disconnect. Explicit saves and quitting the client
 must leave the normal save UI alone.
+
+## In-game settings
+
+Capture on pause controls new recordings only. Existing previews remain readable. Panorama transitions control entry and return fades. Check both directions after restart.
