@@ -1,14 +1,26 @@
 fn show_my_world_loading(
-    game: &crate::game::Game<'_>,
-    batch: &mut horizon_client::hud::HudBatch,
-    reason: horizon_client::level_loading::Reason,
-) {
-    if game.on("show_my_world") && matches!(reason, horizon_client::level_loading::Reason::Other) {
-        mod_show_my_world::panorama!(
-            &game.gui.atlas,
-            batch,
-            mod_show_my_world::Mode::Loading,
-            horizon_client::font::Patch
-        );
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    in_world: bool,
+) -> std::ops::ControlFlow<()> {
+    use std::ops::ControlFlow::*;
+    if in_world || [x, y, w, h] != [0., 0., batch.width, batch.height] {
+        return Continue(());
+    }
+    let start = batch.vertices.len();
+    mod_show_my_world::panorama!(
+        atlas,
+        &mut *batch,
+        mod_show_my_world::Mode::Loading,
+        crate::font::Patch
+    );
+    if batch.vertices.len() > start {
+        Break(())
+    } else {
+        Continue(())
     }
 }

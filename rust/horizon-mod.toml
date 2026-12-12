@@ -36,9 +36,26 @@ bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {nam
 [[native.mixin]]
 id = "loading"
 kind = "HEAD"
-target = "horizon_client::game::screen_backgrounds::Game<'_>::draw_level_loading_background"
+cancellable = true
+target = "horizon_client_render::ui::menu_background"
 helper = "src/loading.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "batch"}, {name = "reason", ty = "horizon_client::level_loading::Reason", value = "reason"}]
+bindings = [{name = "batch", ty = "&mut HudBatch", value = "batch"}, {name = "atlas", ty = "&HudAtlas", value = "atlas"}, {name="x",ty="f32",value="x"}, {name="y",ty="f32",value="y"}, {name="w",ty="f32",value="w"}, {name="h",ty="f32",value="h"}, {name="in_world",ty="bool",value="in_world"}]
+
+[[native.mixin]]
+id = "startup"
+kind = "HEAD"
+cancellable = true
+target = "horizon_client::game::native_hooks::loading_overlay_style::Game<'_>::draw_native_loading_overlay"
+helper = "src/startup.rs"
+bindings = [{name = "batch", ty = "&mut HudBatch", value = "batch"}, {name = "atlas", ty = "&HudAtlas", value = "atlas"}, {name="line",ty="&str",value="line"}, {name="progress",ty="f32",value="progress"}, {name="phase",ty="LoadingOverlayPhase",value="phase"}]
+
+[[native.mixin]]
+id = "pending"
+kind = "HEAD"
+cancellable = true
+target = "horizon_client::game::Game<'_>::render_frame"
+helper = "src/pending.rs"
+bindings = [{name="game",ty="&mut Game<'_>",value="&mut *self"}]
 
 [[native.mixin]]
 id = "views"
