@@ -1,4 +1,5 @@
 pub mod transition;
+pub mod tiles;
 use std::{
     fs,
     path::PathBuf,
@@ -35,8 +36,8 @@ impl mod_api::Hooks for ShowMyWorld {
         None
     }
 }
-pub const WIDTH: u32 = 1024;
-pub const HEIGHT: u32 = 512;
+pub const WIDTH: u32 = 2048;
+pub const HEIGHT: u32 = 1024;
 const LEN: usize = (WIDTH * HEIGHT * 4) as usize;
 pub fn key(server: bool, id: &str) -> u64 {
     let id = if server {
@@ -88,7 +89,7 @@ struct Preview {
     transition: Transition,
     saved_yaw: Option<f32>,
     live: [f32; 3],
-    upload: Option<(Mode, usize)>,
+    upload: Option<(Mode, usize, Option<i32>)>,
     joining: bool,
     returning: bool,
 }
@@ -123,18 +124,10 @@ pub fn select(id: Option<u64>) {
             let p = path(id);
             let data = fs::symlink_metadata(&p)
                 .ok()
-                .filter(|m| m.is_file() && (m.len() == LEN as u64 || m.len() == (LEN + 4) as u64))
+                .filter(|m| m.is_file() && m.len() <= (LEN + 4) as u64)
                 .and_then(|_| fs::read(p).ok())
-                .and_then(|mut b| {
-                    let yaw = match b.len() {
-                        LEN => None,
-                        n if n == LEN + 4 => Some(f32::from_le_bytes(b[LEN..].try_into().ok()?))
-                            .filter(|f| f.is_finite()),
-                        _ => return None,
-                    };
-                    b.truncate(LEN);
-                    Some((Arc::from(b), yaw))
-                });
+                .and_then(tiles::decode)
+                .map(|(bytes,yaw)| (Arc::from(bytes),yaw));
             let _ = tx.send(data);
         });
 }
@@ -175,7 +168,7 @@ pub fn presented() {
         v.transition.presented(Instant::now())
     }
 }
-pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)> {
+pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Camera, u8,Option<i32>)> {
     let mut v = preview();
     if mode == Mode::Saving && !v.returning {
         return None;
@@ -217,6 +210,7 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
     }
     let t = v.motion;
     let spin = (t / 34.2).sin() * 68.4;
+    let idle = mode == Mode::Home && !v.returning;
     let (camera, alpha) = if v.returning {
         let camera = transition::return_camera(if fade { t } else { 0.72 }, v.live, v.saved_yaw, spin);
         if mode == Mode::Home && (!fade || t >= 0.72) {
@@ -237,8 +231,10 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
             },
         )
     };
-    let send = v.upload.replace((mode, atlas)) != Some((mode, atlas));
-    Some((send.then_some(pixels), camera, alpha))
+    let tile = (idle && pixels.len()==LEN && aspect <= 3.5).then(|| ((0.5+spin/360.)*64.).round() as i32*32);
+    let stamp=(mode,atlas,tile);
+    let send = v.upload.replace(stamp)!=Some(stamp);
+    Some((send.then(||tiles::tile(&pixels,tile)), camera, alpha,tile))
 }
 #[macro_export]
 macro_rules! panorama {
@@ -246,26 +242,26 @@ macro_rules! panorama {
         let a = $atlas;
         let b = $batch;
         if let Some(r) = a.sprites.get("horizon/modimage")
-            && let Some((upload, camera, alpha)) = $crate::view($mode, a as *const _ as usize)
+            && let Some((upload, camera, alpha,tile)) = $crate::view($mode, a as *const _ as usize,b.physical_size[0] as f32/b.physical_size[1].max(1) as f32)
         {
             // Diorama uploads its minimap into the top-left of this shared page
             // after HUD assembly. Keep the panorama in the bottom half.
-            let offset = $crate::HEIGHT;
+            let offset = 512u32;
             if let Some(bytes) = upload {
                 use $patch as Patch;
                 b.patches.push(Patch {
                     x: (r.u0 * a.width as f32).round() as u32,
                     y: (r.v0 * a.height as f32).round() as u32 + offset,
-                    width: $crate::WIDTH,
-                    height: $crate::HEIGHT,
-                    rgba: bytes.to_vec(),
+                    width: 1024u32,
+                    height: 512u32,
+                    rgba: bytes,
                 });
             }
             let start = b.vertices.len();
             let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
             let point = |i: u32, j: u32| {
                 let (x, y) = (i as f32 / 44., j as f32 / 24.);
-                ([x * w, y * h], camera.uv(x, y, w / h))
+                ([x * w, y * h],  $crate::tiles::uv(camera.uv(x, y, w / h),tile))
             };
             for j in 0..24 {
                 for i in 0..44 {
@@ -280,8 +276,8 @@ macro_rules! panorama {
                             quad.map(|t| t.0),
                             quad.map(|(_, [u, v])| {
                                 [
-                                    r.u0 + (0.5 + u * ($crate::WIDTH - 1) as f32) / a.width as f32,
-                                    r.v0 + (offset as f32 + 0.5 + v * ($crate::HEIGHT - 1) as f32)
+                                    r.u0 + (0.5 + u * (1024u32 - 1) as f32) / a.width as f32,
+                                    r.v0 + (offset as f32 + 0.5 + v * (512u32 - 1) as f32)
                                         / a.height as f32,
                                 ]
                             }),
@@ -320,7 +316,7 @@ mod tests {
     }
 }
 
-pub const SIDE: u32 = 384;
+pub const SIDE: u32 = 768;
 pub const FIRST: u64 = 0x534d57000000;
 pub type Faces = [Vec<u8>; 6];
 pub struct Capture {
@@ -381,3 +377,12 @@ use std::sync::atomic::AtomicBool;
 static CAPTURE: AtomicBool = AtomicBool::new(true);
 static FADE: AtomicBool = AtomicBool::new(true);
 pub fn capture_enabled() -> bool { CAPTURE.load(std::sync::atomic::Ordering::Relaxed) }
+
+thread_local!{static SEED:std::cell::Cell<Option<(u64,Instant,bool)>>=const{std::cell::Cell::new(None)};}
+pub fn reset_seed(){SEED.set(None);}
+pub fn seed_due(id:u64)->bool{
+ let Some((key,start,done))=SEED.get().filter(|v|v.0==id) else {SEED.set(Some((id,Instant::now(),false)));return false;};
+ if done || start.elapsed().as_secs()<8 || job().is_some(){return false;}
+ SEED.set(Some((key,start,true)));
+ !fs::metadata(path(id)).is_ok_and(|m|m.len()==(LEN+4) as u64)
+}

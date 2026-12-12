@@ -11,10 +11,14 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
         && g.player.is_some()
         && g.on("show_my_world");
     let was = PAUSED.replace(paused);
-    if !paused || was || g.panorama.is_some() {
-        return;
-    }
+    if (!paused || was) && !(g.playing() && g.remote.is_some() && g.integrated.is_none()) {return;}
+    if !g.on("show_my_world") || g.panorama.is_some() || g.title.is_some() {return;}
     let Some(id) = world_id(g) else { return };
+    // A quick disconnect can close the world before all six paused frames.
+    // Seed a missing server preview after terrain has settled, once per join.
+    if !paused {
+        if !smw::capture_enabled() || !smw::seed_due(id) { return; }
+    }
     // Warm the outgoing texture during pause, before teardown clears the player.
     smw::select(Some(id));
     if !smw::capture_enabled() { return; }
@@ -65,6 +69,7 @@ fn world_id(g: &Game<'_>) -> Option<u64> {
 }
 
 pub(super) fn leave(g: &Game<'_>) {
+    smw::reset_seed();
     if !g.on("show_my_world") || g.title.is_some() || g.replay.playing() {
         return;
     }

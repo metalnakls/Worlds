@@ -15,3 +15,5 @@ must leave the normal save UI alone.
 ## In-game settings
 
 Capture on pause controls new recordings only. Existing previews remain readable. Panorama transitions control entry and return fades. Check both directions after restart.
+
+Home uses a 2048 × 1024 sphere (8 MiB per new preview) and uploads a moving 1024 × 512 window to the existing atlas. Older 1024 × 512 previews still load. Server visits seed a missing high-resolution preview after eight seconds when recording is enabled. Pausing updates it.
