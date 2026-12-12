@@ -1,9 +1,11 @@
+pub mod transition;
 use std::{
     fs,
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex, mpsc},
     time::Instant,
 };
+use transition::{Camera, Transition};
 #[derive(Default)]
 struct ShowMyWorld;
 #[mod_api::horizon_mod]
@@ -25,7 +27,7 @@ pub fn key(server: bool, id: &str) -> u64 {
 fn path(id: u64) -> PathBuf {
     PathBuf::from("cache/panoramas").join(format!("{id:016x}.rgba"))
 }
-pub fn store(id: u64, pixels: Vec<u8>) -> std::io::Result<()> {
+pub fn store(id: u64, pixels: Vec<u8>, yaw: f32) -> std::io::Result<()> {
     use std::io::Write;
     if pixels.len() != LEN {
         return Err(std::io::ErrorKind::InvalidData.into());
@@ -33,7 +35,10 @@ pub fn store(id: u64, pixels: Vec<u8>) -> std::io::Result<()> {
     let file = path(id);
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
-    let result = f.write_all(&pixels).and_then(|_| fs::rename(&tmp, file));
+    let result = f
+        .write_all(&pixels)
+        .and_then(|_| f.write_all(&yaw.to_le_bytes()))
+        .and_then(|_| fs::rename(&tmp, file));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -41,6 +46,7 @@ pub fn store(id: u64, pixels: Vec<u8>) -> std::io::Result<()> {
         let mut p = preview();
         if p.id == Some(id) {
             p.pixels = Some(pixels.into());
+            p.saved_yaw = Some(yaw);
             p.pending = None;
             p.upload = None;
         }
@@ -51,11 +57,18 @@ pub fn store(id: u64, pixels: Vec<u8>) -> std::io::Result<()> {
 struct Preview {
     id: Option<u64>,
     pixels: Option<Arc<[u8]>>,
-    pending: Option<mpsc::Receiver<Option<Arc<[u8]>>>>,
-    start: Option<Instant>,
-    entered: Option<Instant>,
+    pending: Option<mpsc::Receiver<Option<(Arc<[u8]>, Option<f32>)>>>,
+    last_draw: Option<Instant>,
+    motion: f32,
+    transition: Transition,
+    saved_yaw: Option<f32>,
+    live: [f32; 3],
     upload: Option<(Mode, usize)>,
     joining: bool,
+}
+static JOINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn joining() -> bool {
+    JOINING.load(std::sync::atomic::Ordering::Relaxed)
 }
 static PREVIEW: LazyLock<Mutex<Preview>> = LazyLock::new(Default::default);
 fn preview() -> std::sync::MutexGuard<'static, Preview> {
@@ -66,6 +79,7 @@ pub fn select(id: Option<u64>) {
     if id == v.id && !v.joining {
         return;
     }
+    JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
     *v = Preview {
         id,
         ..Default::default()
@@ -79,16 +93,25 @@ pub fn select(id: Option<u64>) {
             let p = path(id);
             let data = fs::symlink_metadata(&p)
                 .ok()
-                .filter(|m| m.is_file() && m.len() == LEN as u64)
+                .filter(|m| m.is_file() && (m.len() == LEN as u64 || m.len() == (LEN + 4) as u64))
                 .and_then(|_| fs::read(p).ok())
-                .filter(|b| b.len() == LEN)
-                .map(Arc::from);
+                .and_then(|mut b| {
+                    let yaw = match b.len() {
+                        LEN => None,
+                        n if n == LEN + 4 => Some(f32::from_le_bytes(b[LEN..].try_into().ok()?))
+                            .filter(|f| f.is_finite()),
+                        _ => return None,
+                    };
+                    b.truncate(LEN);
+                    Some((Arc::from(b), yaw))
+                });
             let _ = tx.send(data);
         });
 }
 pub fn join(id: u64) {
     select(Some(id));
     preview().joining = true;
+    JOINING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -96,59 +119,72 @@ pub enum Mode {
     Loading,
     Enter,
 }
-pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, f32, u8)> {
+pub fn live_camera(yaw: f32, pitch: f32, fov: f32) {
+    preview().live = [yaw, pitch, fov];
+}
+pub fn presented() {
+    if !joining() {
+        return;
+    }
+    let mut v = preview();
+    if v.joining {
+        v.transition.presented(Instant::now())
+    }
+}
+pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)> {
     let mut v = preview();
     if mode != Mode::Home && !v.joining {
         return None;
     }
-    if mode == Mode::Enter
-        && v.entered
-            .get_or_insert_with(Instant::now)
-            .elapsed()
-            .as_secs_f32()
-            >= 0.95
-    {
+    if mode == Mode::Enter && v.transition.seconds >= 0.94 {
+        JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
         *v = Preview::default();
         return None;
     }
     if let Some(rx) = &v.pending {
         match rx.try_recv() {
             Ok(data) => {
-                v.pixels = data;
+                if let Some((pixels, yaw)) = data {
+                    v.pixels = Some(pixels);
+                    v.saved_yaw = yaw;
+                }
                 v.pending = None
             }
             Err(mpsc::TryRecvError::Disconnected) => v.pending = None,
             Err(_) => {}
         }
     }
+    if mode == Mode::Enter && v.pending.is_none() && v.pixels.is_none() {
+        JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
+        *v = Preview::default();
+        return None;
+    }
     let pixels = v.pixels.clone()?;
-    let t = v
-        .start
-        .get_or_insert_with(Instant::now)
-        .elapsed()
-        .as_secs_f32();
-    let fade = v.entered.map_or(1., |at| {
-        ((0.95 - at.elapsed().as_secs_f32()) / 0.55).clamp(0., 1.)
-    });
-    let alpha = if mode == Mode::Home {
-        (t / 0.25).min(1.)
+    let now = Instant::now();
+    if let Some(last) = v.last_draw.replace(now) {
+        v.motion += now
+            .saturating_duration_since(last)
+            .as_secs_f32()
+            .min(1. / 30.);
+    }
+    let t = v.motion;
+    let spin = (t / 34.2).sin() * 68.4;
+    let (camera, alpha) = if mode == Mode::Enter {
+        let live = v.live;
+        let saved = v.saved_yaw;
+        v.transition.camera(spin, live, saved)
     } else {
-        fade
+        (
+            Camera::new(spin, 10., 85.),
+            if mode == Mode::Home {
+                (255. * (t / 0.25).min(1.)) as u8
+            } else {
+                255
+            },
+        )
     };
     let send = v.upload.replace((mode, atlas)) != Some((mode, atlas));
-    Some((
-        send.then_some(pixels),
-        (0.15 * t).sin() * 0.19 * fade,
-        (255. * alpha) as u8,
-    ))
-}
-// A rectilinear view over an equirectangular texture. The mesh is fixed-size at every display scale.
-pub fn uv(x: f32, y: f32, ratio: f32, yaw: f32) -> [f32; 2] {
-    let horizontal = (x - 0.5) * ratio * 1.65;
-    [
-        0.5 + yaw + horizontal.atan() / std::f32::consts::TAU,
-        0.5 + ((y - 0.5) * 1.65).atan2(horizontal.hypot(1.)) / std::f32::consts::PI,
-    ]
+    Some((send.then_some(pixels), camera, alpha))
 }
 #[macro_export]
 macro_rules! panorama {
@@ -156,7 +192,7 @@ macro_rules! panorama {
         let a = $atlas;
         let b = $batch;
         if let Some(r) = a.sprites.get("horizon/modimage")
-            && let Some((upload, yaw, alpha)) = $crate::view($mode, a as *const _ as usize)
+            && let Some((upload, camera, alpha)) = $crate::view($mode, a as *const _ as usize)
         {
             // Diorama uploads its minimap into the top-left of this shared page
             // after HUD assembly. Keep the panorama in the bottom half.
@@ -175,14 +211,7 @@ macro_rules! panorama {
             let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
             let point = |i: u32, j: u32| {
                 let (x, y) = (i as f32 / 44., j as f32 / 24.);
-                let [u, v] = $crate::uv(x, y, w / h, yaw);
-                (
-                    [x * w, y * h],
-                    [
-                        r.u0 + u * 1024. / a.width as f32,
-                        r.v0 + (offset as f32 + v * $crate::HEIGHT as f32) / a.height as f32,
-                    ],
-                )
+                ([x * w, y * h], camera.uv(x, y, w / h))
             };
             for j in 0..24 {
                 for i in 0..44 {
@@ -192,11 +221,19 @@ macro_rules! panorama {
                         point(i + 1, j + 1),
                         point(i, j + 1),
                     ];
-                    b.quad(
-                        q.map(|t| t.0),
-                        q.map(|t| t.1),
-                        ((alpha as u32) << 24) | 0xffffff,
-                    );
+                    $crate::transition::cell(q, |quad| {
+                        b.quad(
+                            quad.map(|t| t.0),
+                            quad.map(|(_, [u, v])| {
+                                [
+                                    r.u0 + (0.5 + u * ($crate::WIDTH - 1) as f32) / a.width as f32,
+                                    r.v0 + (offset as f32 + 0.5 + v * ($crate::HEIGHT - 1) as f32)
+                                        / a.height as f32,
+                                ]
+                            }),
+                            ((alpha as u32) << 24) | 0xffffff,
+                        );
+                    });
                 }
             }
             b.keep_window_space(start);
@@ -217,7 +254,12 @@ mod tests {
         for ratio in [0.5, 1.6, 3.7] {
             for yaw in [-0.19, 0.19] {
                 for x in [0., 1.] {
-                    assert!(uv(x, x, ratio, yaw).iter().all(|c| (0.0..=1.).contains(c)))
+                    assert!(
+                        Camera::new(yaw, 10., 85.)
+                            .uv(x, x, ratio)
+                            .iter()
+                            .all(|c| (0.0..=1.).contains(c))
+                    )
                 }
             }
         }

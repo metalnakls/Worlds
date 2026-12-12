@@ -35,13 +35,18 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
             smw::WIDTH,
             smw::HEIGHT,
         );
-        if let Err(e) = smw::store(id, pixels) {
+        if let Err(e) = smw::store(id, pixels, yaw) {
             log::warn!("Show My World: {e}");
         }
     });
 }
 pub(super) fn entry(g: &Game<'_>, batch: &mut HudBatch) {
-    if g.playing() && g.on("show_my_world") {
+    if smw::joining()
+        && g.playing()
+        && g.on("show_my_world")
+        && let Some((_, yaw, pitch, fov)) = g.locator_camera
+    {
+        smw::live_camera(yaw, pitch, fov);
         smw::panorama!(
             &g.gui.atlas,
             batch,

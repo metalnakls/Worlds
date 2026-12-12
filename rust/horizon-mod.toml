@@ -70,3 +70,9 @@ target = "horizon_mod_render::render::world_view_drawn"
 kind = "HEAD"
 helper = "src/read.rs"
 bindings = [{name = "view", ty = "&mut WorldViewDrawn<'_>", value = "view"}]
+
+[[native.mixin]]
+id = "presented"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::flip_frame::Game<'_>::native_flip_frame"
+helper = "src/presented.rs"
