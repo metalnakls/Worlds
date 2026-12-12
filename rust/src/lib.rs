@@ -9,7 +9,17 @@ use transition::{Camera, Transition};
 #[derive(Default)]
 struct ShowMyWorld;
 #[mod_api::horizon_mod]
-impl mod_api::Hooks for ShowMyWorld {}
+impl mod_api::Hooks for ShowMyWorld {
+    // Horizon only dispatches this phase to registered listeners. The native
+    // hook paints behind the standard save progress and leaves it in charge.
+    fn closing_save_screen_draw(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::ClosingSaveScreenDrawEvent<'_>,
+    ) -> Option<()> {
+        None
+    }
+}
 pub const WIDTH: u32 = 1024;
 pub const HEIGHT: u32 = 512;
 const LEN: usize = (WIDTH * HEIGHT * 4) as usize;
@@ -65,6 +75,7 @@ struct Preview {
     live: [f32; 3],
     upload: Option<(Mode, usize)>,
     joining: bool,
+    returning: bool,
 }
 static JOINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn joining() -> bool {
@@ -76,6 +87,10 @@ fn preview() -> std::sync::MutexGuard<'static, Preview> {
 }
 pub fn select(id: Option<u64>) {
     let mut v = preview();
+    // Home temporarily has no selection while MCUI reads the world list.
+    if v.returning && id.is_none() {
+        return;
+    }
     if id == v.id && !v.joining {
         return;
     }
@@ -110,13 +125,27 @@ pub fn select(id: Option<u64>) {
 }
 pub fn join(id: u64) {
     select(Some(id));
-    preview().joining = true;
+    let mut v = preview();
+    v.returning = false;
+    v.transition = Transition::default();
+    v.joining = true;
     JOINING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+pub fn leave(id: u64, camera: [f32; 3]) {
+    select(Some(id));
+    let mut v = preview();
+    v.live = camera;
+    v.motion = 0.;
+    v.returning = true;
+    v.upload = None;
+    v.last_draw = None;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Home,
     Loading,
+    Saving,
     Enter,
 }
 pub fn live_camera(yaw: f32, pitch: f32, fov: f32) {
@@ -133,7 +162,10 @@ pub fn presented() {
 }
 pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)> {
     let mut v = preview();
-    if mode != Mode::Home && !v.joining {
+    if mode == Mode::Saving && !v.returning {
+        return None;
+    }
+    if matches!(mode, Mode::Loading | Mode::Enter) && !v.joining {
         return None;
     }
     if mode == Mode::Enter && v.transition.seconds >= 0.94 {
@@ -169,7 +201,13 @@ pub fn view(mode: Mode, atlas: usize) -> Option<(Option<Arc<[u8]>>, Camera, u8)>
     }
     let t = v.motion;
     let spin = (t / 34.2).sin() * 68.4;
-    let (camera, alpha) = if mode == Mode::Enter {
+    let (camera, alpha) = if v.returning {
+        let camera = transition::return_camera(t, v.live, v.saved_yaw, spin);
+        if mode == Mode::Home && t >= 0.72 {
+            v.returning = false
+        }
+        (camera, 255)
+    } else if mode == Mode::Enter {
         let live = v.live;
         let saved = v.saved_yaw;
         v.transition.camera(spin, live, saved)

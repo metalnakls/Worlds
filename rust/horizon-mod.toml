@@ -76,3 +76,17 @@ id = "presented"
 kind = "HEAD"
 target = "horizon_client::game::native_hooks::flip_frame::Game<'_>::native_flip_frame"
 helper = "src/presented.rs"
+
+[[native.mixin]]
+id = "leave"
+kind = "HEAD"
+target = "horizon_client::game::world_session::Game<'_>::close_world"
+helper = "src/leave.rs"
+bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "&*self"}]
+
+[[native.mixin]]
+id = "saving"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::closing_save_screen_draw::Game<'_>::native_closing_save_screen_draw"
+helper = "src/saving.rs"
+bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "operation", ty = "mod_api::ClosingSaveOperation", value = "operation"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *draw"}]

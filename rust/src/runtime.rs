@@ -14,17 +14,9 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
     if !paused || was || g.panorama.is_some() {
         return;
     }
-    // The single-player client also has a remote connection. Only its
-    // integrated server owns the actual folder used by the title card.
-    let id = if let Some(server) = &g.integrated {
-        smw::key(false, &server.save_folder)
-    } else if let Some(remote) = &g.remote {
-        smw::key(true, g.server_address().unwrap_or(&remote.session.address))
-    } else if let Some(folder) = g.world_root.file_name() {
-        smw::key(false, &folder.to_string_lossy())
-    } else {
-        return;
-    };
+    let Some(id) = world_id(g) else { return };
+    // Warm the outgoing texture during pause, before teardown clears the player.
+    smw::select(Some(id));
     let Some(eye) = g.eye_position() else { return };
     let yaw = g.yaw;
     smw::begin(eye, move |faces| {
@@ -54,4 +46,31 @@ pub(super) fn entry(g: &Game<'_>, batch: &mut HudBatch) {
             horizon_client::font::Patch
         );
     }
+}
+
+fn world_id(g: &Game<'_>) -> Option<u64> {
+    // The single-player client also has a remote connection. Only its
+    // integrated server owns the actual folder used by the title card.
+    let id = if let Some(server) = &g.integrated {
+        smw::key(false, &server.save_folder)
+    } else if let Some(remote) = &g.remote {
+        smw::key(true, g.server_address().unwrap_or(&remote.session.address))
+    } else if let Some(folder) = g.world_root.file_name() {
+        smw::key(false, &folder.to_string_lossy())
+    } else {
+        return None;
+    };
+    Some(id)
+}
+
+pub(super) fn leave(g: &Game<'_>) {
+    if !g.on("show_my_world") || g.title.is_some() || g.replay.playing() {
+        return;
+    }
+    let Some(id) = world_id(g) else { return };
+    let camera = g
+        .locator_camera
+        .map(|(_, y, p, f)| [y, p, f])
+        .unwrap_or([g.yaw, g.pitch, 70.]);
+    smw::leave(id, camera);
 }

@@ -48,6 +48,24 @@ impl Transition {
     }
 }
 
+/// Ease from the last live view to the home panorama. The final heading
+/// matches the idle spin even if the saving screen lasts only one frame.
+pub fn return_camera(
+    seconds: f32,
+    [yaw, pitch, fov]: [f32; 3],
+    saved: Option<f32>,
+    spin: f32,
+) -> Camera {
+    let t = ease(seconds / 0.72);
+    let start = yaw - saved.unwrap_or(yaw);
+    let delta = (spin - start + 180.).rem_euclid(360.) - 180.;
+    Camera::new(
+        start + delta * t,
+        pitch + (10. - pitch) * t,
+        fov + (85. - fov) * t,
+    )
+}
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     yaw: f32,
@@ -124,6 +142,21 @@ pub fn cell(mut q: [Point; 4], mut draw: impl FnMut([Point; 4])) {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn exit_starts_at_live_view_and_finishes_on_home() {
+        let pose = [359., -23., 72.];
+        for (time, expected) in [
+            (0., Camera::new(-2., -23., 72.)),
+            (0.72, Camera::new(1., 10., 85.)),
+        ] {
+            let cam = return_camera(time, pose, Some(1.), 1.);
+            for x in [0.1, 0.5, 0.9] {
+                let a = cam.uv(x, 0.4, 1.6);
+                let b = expected.uv(x, 0.4, 1.6);
+                assert!((a[0] - b[0]).abs() < 0.0001 && (a[1] - b[1]).abs() < 0.0001);
+            }
+        }
+    }
     #[test]
     fn stalls_cannot_skip_the_handoff() {
         let now = Instant::now();

@@ -5,3 +5,9 @@ Adapted from Miraculixx's worlds-preview. MCUI passes the selected world folder 
 Build with ./dev mods show_my_world mcui in MCR. Use an isolated profile, pause in a world, return to Home and check the matching card, missing previews, re-entry fade and fallback when disabled.
 
 The saved heading follows the RGBA bytes. Older previews without a heading assume the player resumes looking in the saved direction. The entry hook reads the live camera angles and vertical field of view from Horizon. The presentation hook advances the transition only after a drawn frame. Check a delayed join, a window resize and a camera facing across the panorama seam.
+
+Save and Quit starts the return in the shared local and multiplayer close action.
+The saving hook paints the paused preview under Horizon’s own progress UI. The
+same camera continues on Home while the card list reloads. Test a fast local
+save and a saved-server disconnect. Explicit saves and quitting the client
+must leave the normal save UI alone.
