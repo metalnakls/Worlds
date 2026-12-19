@@ -59,7 +59,7 @@ fn world_id(g: &Game<'_>) -> Option<u64> {
     let id = if let Some(server) = &g.integrated {
         smw::key(false, &server.save_folder)
     } else if let Some(remote) = &g.remote {
-        smw::key(true, g.server_address().unwrap_or(&remote.session.address))
+        smw::key(true, g.last_server.address().unwrap_or(&remote.session.address))
     } else if let Some(folder) = g.world_root.file_name() {
         smw::key(false, &folder.to_string_lossy())
     } else {
