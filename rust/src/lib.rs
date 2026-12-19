@@ -135,7 +135,7 @@ pub fn select(id: Option<u64>) {
         });
 }
 pub fn join(id: u64) {
-    select(Some(id));
+    if preview().id != Some(id) { select(Some(id)); }
     let mut v = preview();
     v.returning = false;
     v.transition = Transition::default();
@@ -176,7 +176,7 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     if mode == Mode::Saving && !v.returning {
         return None;
     }
-    if matches!(mode, Mode::Loading | Mode::Enter) && !v.joining {
+    if mode == Mode::Enter && !v.joining {
         return None;
     }
     let fade = FADE.load(std::sync::atomic::Ordering::Relaxed);
@@ -248,7 +248,7 @@ macro_rules! panorama {
             let mode = $mode;
             let view = $crate::view(mode, a as *const _ as usize,b.physical_size[0] as f32/b.physical_size[1].max(1) as f32);
             // Keep the stock panorama from flashing through asynchronous reads and fades.
-            if mode == $crate::Mode::Home
+            if matches!(mode, $crate::Mode::Home | $crate::Mode::Loading)
                 && (view.as_ref().is_some_and(|(_, _, alpha, _)| *alpha < 255)
                     || (view.is_none() && $crate::reading_preview()))
             {
@@ -327,6 +327,12 @@ mod tests {
         select(Some(id));
         assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_none());
         assert!(view(Mode::Home, 2, 1.5).unwrap().0.is_some());
+        // The player can exist before terrain is ready. Both the resource
+        // overlay and terrain background still need the same selection.
+        assert!(view(Mode::Loading, 2, 1.5).is_some());
+        join(id);
+        assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_some());
+        assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_none());
         select(None);
         assert!(view(Mode::Home, 1, 1.5).is_none());
     }

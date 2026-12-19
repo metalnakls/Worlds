@@ -6,6 +6,7 @@ thread_local! {
  static PAUSED:Cell<bool>=const{Cell::new(false)};
 }
 pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
+    if g.remote_screen_up() || g.pack_reload.is_some() { return; }
     let paused = g.screen == Screen::Paused
         && g.title.is_none()
         && g.player.is_some()
@@ -39,6 +40,7 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
 }
 pub(super) fn entry(g: &Game<'_>, batch: &mut HudBatch) {
     if smw::joining()
+        && !g.remote_screen_up() && g.pack_reload.is_none()
         && g.playing()
         && g.on("show_my_world")
         && let Some((_, yaw, pitch, fov)) = g.locator_camera
