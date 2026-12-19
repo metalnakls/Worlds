@@ -1,17 +1,17 @@
 fn show_my_world_join_reload(
     batch: &mut HudBatch,
-    atlas: &HudAtlas,
+    atlas: &horizon_client::hud::HudAtlas,
     progress: f32,
-) -> std::ops::ControlFlow<()> {
-    use std::ops::ControlFlow::*;
-    if !mod_show_my_world::joining() {
-        return Continue(());
+    canceled: &mut bool,
+    enabled: bool,
+) {
+    if *canceled || !enabled || !mod_show_my_world::joining() {
+        return;
     }
     let start = batch.vertices.len();
-    mod_show_my_world::panorama!(atlas, &mut *batch, mod_show_my_world::Mode::Loading, crate::font::Patch);
-    if batch.vertices.len() == start {
-        return Continue(());
+    mod_show_my_world::panorama!(atlas, &mut *batch, mod_show_my_world::Mode::Loading, horizon_client::font::Patch);
+    if batch.vertices.len() > start {
+        horizon_client::level_loading::draw_progress(batch, atlas, "", progress);
+        *canceled = true;
     }
-    draw_progress(batch, atlas, "", progress);
-    Break(())
 }

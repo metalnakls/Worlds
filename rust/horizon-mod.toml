@@ -100,8 +100,7 @@ bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {nam
 
 [[native.mixin]]
 id = "join_reload"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client_render::level_loading::ReloadFrame::draw"
+kind = "RETURN"
+target = "horizon_client::game::native_hooks::reload_overlay::Game<'_>::native_reload_overlay"
 helper = "src/join_reload.rs"
-bindings = [{name="batch",ty="&mut HudBatch",value="batch"}, {name="atlas",ty="&HudAtlas",value="atlas"}, {name="progress",ty="f32",value="self.progress"}]
+bindings = [{name="batch",ty="&mut HudBatch",value="draw"}, {name="atlas",ty="&horizon_client::hud::HudAtlas",value="&self.gui.atlas"}, {name="progress",ty="f32",value="progress"}, {name="canceled",ty="&mut bool",value="canceled"}, {name="enabled",ty="bool",value='self.on("show_my_world")'}]

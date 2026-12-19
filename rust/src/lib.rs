@@ -28,6 +28,10 @@ impl mod_api::Hooks for ShowMyWorld {
 
     // Horizon only dispatches this phase to registered listeners. The native
     // hook paints behind the standard save progress and leaves it in charge.
+    fn reload_overlay(&self, _: &dyn mod_api::ClientHost, _: &mut mod_api::ReloadOverlayEvent<'_>) -> mod_api::Flow {
+        mod_api::Flow::Continue
+    }
+
     fn closing_save_screen_draw(
         &self,
         _: &dyn mod_api::ClientHost,
