@@ -101,6 +101,9 @@ static PREVIEW: LazyLock<Mutex<Preview>> = LazyLock::new(Default::default);
 fn preview() -> std::sync::MutexGuard<'static, Preview> {
     PREVIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
+pub fn reading_preview() -> bool {
+    preview().pending.is_some()
+}
 pub fn select(id: Option<u64>) {
     let mut v = preview();
     // Home temporarily has no selection while MCUI reads the world list.
@@ -241,52 +244,64 @@ macro_rules! panorama {
     ($atlas:expr,$batch:expr,$mode:expr,$patch:path) => {{
         let a = $atlas;
         let b = $batch;
-        if let Some(r) = a.sprites.get("horizon/modimage")
-            && let Some((upload, camera, alpha,tile)) = $crate::view($mode, a as *const _ as usize,b.physical_size[0] as f32/b.physical_size[1].max(1) as f32)
-        {
-            // Diorama uploads its minimap into the top-left of this shared page
-            // after HUD assembly. Keep the panorama in the bottom half.
-            let offset = 512u32;
-            if let Some(bytes) = upload {
-                use $patch as Patch;
-                b.patches.push(Patch {
-                    x: (r.u0 * a.width as f32).round() as u32,
-                    y: (r.v0 * a.height as f32).round() as u32 + offset,
-                    width: 1024u32,
-                    height: 512u32,
-                    rgba: bytes,
-                });
+        if let Some(r) = a.sprites.get("horizon/modimage") {
+            let mode = $mode;
+            let view = $crate::view(mode, a as *const _ as usize,b.physical_size[0] as f32/b.physical_size[1].max(1) as f32);
+            // Keep the stock panorama from flashing through asynchronous reads and fades.
+            if mode == $crate::Mode::Home
+                && (view.as_ref().is_some_and(|(_, _, alpha, _)| *alpha < 255)
+                    || (view.is_none() && $crate::reading_preview()))
+            {
+                let start = b.vertices.len();
+                let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
+                b.fill(a, 0., 0., w, h, 0xff000000);
+                b.keep_window_space(start);
             }
-            let start = b.vertices.len();
-            let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
-            let point = |i: u32, j: u32| {
-                let (x, y) = (i as f32 / 44., j as f32 / 24.);
-                ([x * w, y * h],  $crate::tiles::uv(camera.uv(x, y, w / h),tile))
-            };
-            for j in 0..24 {
-                for i in 0..44 {
-                    let q = [
-                        point(i, j),
-                        point(i + 1, j),
-                        point(i + 1, j + 1),
-                        point(i, j + 1),
-                    ];
-                    $crate::transition::cell(q, |quad| {
-                        b.quad(
-                            quad.map(|t| t.0),
-                            quad.map(|(_, [u, v])| {
-                                [
-                                    r.u0 + (0.5 + u * (1024u32 - 1) as f32) / a.width as f32,
-                                    r.v0 + (offset as f32 + 0.5 + v * (512u32 - 1) as f32)
-                                        / a.height as f32,
-                                ]
-                            }),
-                            ((alpha as u32) << 24) | 0xffffff,
-                        );
+            if let Some((upload, camera, alpha,tile)) = view {
+                // Diorama uploads its minimap into the top-left of this shared page
+                // after HUD assembly. Keep the panorama in the bottom half.
+                let offset = 512u32;
+                if let Some(bytes) = upload {
+                    use $patch as Patch;
+                    b.patches.push(Patch {
+                        x: (r.u0 * a.width as f32).round() as u32,
+                        y: (r.v0 * a.height as f32).round() as u32 + offset,
+                        width: 1024u32,
+                        height: 512u32,
+                        rgba: bytes,
                     });
                 }
+                let start = b.vertices.len();
+                let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
+                let point = |i: u32, j: u32| {
+                    let (x, y) = (i as f32 / 44., j as f32 / 24.);
+                    ([x * w, y * h],  $crate::tiles::uv(camera.uv(x, y, w / h),tile))
+                };
+                for j in 0..24 {
+                    for i in 0..44 {
+                        let q = [
+                            point(i, j),
+                            point(i + 1, j),
+                            point(i + 1, j + 1),
+                            point(i, j + 1),
+                        ];
+                        $crate::transition::cell(q, |quad| {
+                            b.quad(
+                                quad.map(|t| t.0),
+                                quad.map(|(_, [u, v])| {
+                                    [
+                                        r.u0 + (0.5 + u * (1024u32 - 1) as f32) / a.width as f32,
+                                        r.v0 + (offset as f32 + 0.5 + v * (512u32 - 1) as f32)
+                                            / a.height as f32,
+                                    ]
+                                }),
+                                ((alpha as u32) << 24) | 0xffffff,
+                            );
+                        });
+                    }
+                }
+                b.keep_window_space(start);
             }
-            b.keep_window_space(start);
         }
     }};
 }
@@ -298,6 +313,22 @@ mod tests {
         assert_ne!(key(true, "A"), key(false, "A"));
         assert_eq!(key(true, "a"), key(true, "A"));
         assert_ne!(key(false, "a"), key(false, "A"));
+    }
+    #[test]
+    fn nested_menu_keeps_selected_camera_and_upload() {
+        let id = key(true, "test.invalid");
+        let (send, receive) = mpsc::channel();
+        *preview() = Preview { id: Some(id), pending: Some(receive), ..Default::default() };
+        assert!(view(Mode::Home, 1, 1.5).is_none());
+        assert!(reading_preview());
+        send.send(Some((vec![0; LEN].into(), Some(45.)))).unwrap();
+        assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_some());
+        assert!(!reading_preview());
+        select(Some(id));
+        assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_none());
+        assert!(view(Mode::Home, 2, 1.5).unwrap().0.is_some());
+        select(None);
+        assert!(view(Mode::Home, 1, 1.5).is_none());
     }
     #[test]
     fn bounds() {

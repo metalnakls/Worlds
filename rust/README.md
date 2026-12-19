@@ -1,6 +1,6 @@
 # Show My World for Horizon
 
-Adapted from Miraculixx's worlds-preview. MCUI passes the selected world folder or server address to the optional home integration. The frame adapter starts a six-face capture on pause. The library stores a local equirectangular preview in cache/panoramas using distinct hashed keys for worlds and servers. Only render frames are used. No desktop images or server requests are involved.
+Adapted from Miraculixx's worlds-preview. MCUI selects the world folder or server address before the shared panorama pass. The same saved camera and atlas upload continue through Home, Options and nested screens. The launcher and client share the same draw hook. A missing preview or disabled mod leaves the stock background intact. In-world menus retain their live view. The frame adapter starts a six-face capture on pause. The library stores a local equirectangular preview in cache/panoramas using distinct hashed keys for worlds and servers. Only render frames are used. No desktop images or server requests are involved.
 
 Build with ./dev mods show_my_world mcui in MCR. Use an isolated profile, pause in a world, return to Home and check the matching card, missing previews, re-entry fade and fallback when disabled.
 

@@ -34,6 +34,13 @@ helper = "src/entry.rs"
 bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "draw"}]
 
 [[native.mixin]]
+id = "backdrop"
+kind = "HEAD"
+target = "horizon_client::game::hud::Game<'_>::draw_menu_backdrop"
+helper = "src/backdrop.rs"
+bindings = [{name="atlas",ty="&HudAtlas",value="atlas"}, {name="batch",ty="&mut HudBatch",value="batch"}, {name="mods",ty="&horizon_client::mod_list::ModList",value="mods"}]
+
+[[native.mixin]]
 id = "loading"
 kind = "HEAD"
 cancellable = true
