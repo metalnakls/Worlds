@@ -105,3 +105,10 @@ cancellable = true
 target = "horizon_client::game::native_hooks::reload_overlay::Game<'_>::native_reload_overlay"
 helper = "src/join_reload.rs"
 bindings = [{name="batch",ty="&mut HudBatch",value="draw"}, {name="game",ty="&crate::game::Game<'_>",value="self"}, {name="progress",ty="f32",value="progress"}, {name="canceled",ty="&mut bool",value="canceled"}]
+
+[[native.mixin]]
+id = "server_preview"
+kind = "HEAD"
+target = "horizon_client::game::server_packs::Game<'_>::server_packs_connect_for"
+helper = "src/server_preview.rs"
+bindings = [{name="game",ty="&crate::game::Game<'_>",value="self"}, {name="address",ty="Option<&str>",value="address"}]

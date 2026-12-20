@@ -26,8 +26,15 @@ impl mod_api::Hooks for ShowMyWorld {
         r.register_setting(mod_api::SettingSpec::toggle("fade", "show_my_world.setting.fade", true)).expect("fade");
     }
 
-    // Horizon only dispatches this phase to registered listeners. The native
-    // hook paints behind the standard save progress and leaves it in charge.
+    fn client_resources_reloaded(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        _: &mut mod_api::ClientResourcesReloadedEvent,
+    ) {
+        invalidate_upload();
+    }
+
+    // Register the reload listener so the native hook sees pack reloads.
     fn reload_overlay(&self, _: &dyn mod_api::ClientHost, _: &mut mod_api::ReloadOverlayEvent<'_>) -> mod_api::Flow {
         mod_api::Flow::Continue
     }
@@ -104,6 +111,10 @@ pub fn joining() -> bool {
 static PREVIEW: LazyLock<Mutex<Preview>> = LazyLock::new(Default::default);
 fn preview() -> std::sync::MutexGuard<'static, Preview> {
     PREVIEW.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn invalidate_upload() {
+    // The texture can be replaced while its atlas keeps the same address.
+    preview().upload = None;
 }
 pub fn reading_preview() -> bool {
     preview().pending.is_some()
@@ -337,6 +348,10 @@ mod tests {
         join(id);
         assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_some());
         assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_none());
+        invalidate_upload();
+        assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_some());
+        assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_none());
+        assert!(joining());
         select(None);
         assert!(view(Mode::Home, 1, 1.5).is_none());
     }

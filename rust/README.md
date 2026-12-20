@@ -18,4 +18,4 @@ Capture on pause controls new recordings only. Existing previews remain readable
 
 Home uses a 2048 × 1024 sphere (8 MiB per new preview) and uploads a moving 1024 × 512 window to the existing atlas. Older 1024 × 512 previews still load. Server visits seed a missing high-resolution preview after eight seconds when recording is enabled. Pausing updates it.
 
-Keep the selected preview through resource reload and terrain loading. Only transition to the live camera when both overlays are gone. Verify the saved server with a resource pack.
+The server connection selects the preview for direct joins, reconnects and transfers. During a server pack reload the connection HUD keeps drawing the panorama, status and Cancel button. Only progress is composited over it. A new atlas invalidates the upload even if its address is unchanged. Check both cached and first-time joins. Only transition to the live camera when both overlays are gone. Verify the saved server with a resource pack.
