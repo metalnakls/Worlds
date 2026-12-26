@@ -197,7 +197,7 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     let fade = FADE.load(std::sync::atomic::Ordering::Relaxed);
     if mode == Mode::Enter && (!fade || v.transition.seconds >= 0.94) {
         JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
-        *v = Preview::default();
+        v.joining = false;
         return None;
     }
     if let Some(rx) = &v.pending {
@@ -215,7 +215,7 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     }
     if mode == Mode::Enter && v.pending.is_none() && v.pixels.is_none() {
         JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
-        *v = Preview::default();
+        v.joining = false;
         return None;
     }
     let pixels = v.pixels.clone()?;
@@ -344,6 +344,10 @@ mod tests {
         assert!(view(Mode::Home, 2, 1.5).unwrap().0.is_some());
         // The player can exist before terrain is ready. Both the resource
         // overlay and terrain background still need the same selection.
+        join(id);
+        preview().transition.seconds = 1.0;
+        assert!(view(Mode::Enter, 2, 1.5).is_none());
+        assert!(!joining());
         assert!(view(Mode::Loading, 2, 1.5).is_some());
         join(id);
         assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_some());
