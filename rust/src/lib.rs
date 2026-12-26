@@ -11,6 +11,15 @@ use transition::{Camera, Transition};
 struct ShowMyWorld;
 #[mod_api::horizon_mod]
 impl mod_api::Hooks for ShowMyWorld {
+    fn loading_overlay_style(&self, event: &mut mod_api::LoadingOverlayStyleEvent<'_>) {
+        event.style.logo = mod_api::LoadingOverlayLogo::Hidden;
+        if matches!(event.phase, mod_api::LoadingOverlayPhase::Reload) {
+            // Keep the engine's progress bar and input lock. A transparent
+            // background also routes opaque frames through the normal HUD.
+            event.style.background = 0;
+        }
+    }
+
     fn client_tick_post(&self, host: &mut dyn mod_api::ClientHost, _: &mut mod_api::ClientTickPostEvent) {
         if !LOADED.load(std::sync::atomic::Ordering::Relaxed) {
             read_settings(host);

@@ -112,11 +112,3 @@ kind = "HEAD"
 target = "horizon_client::game::server_packs::Game<'_>::server_packs_connect_for"
 helper = "src/server_preview.rs"
 bindings = [{name="game",ty="&crate::game::Game<'_>",value="self"}, {name="address",ty="Option<&str>",value="address"}]
-
-[[native.mixin]]
-id = "reload_panorama"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client_render::level_loading::ReloadFrame::draw"
-helper = "src/reload_panorama.rs"
-bindings = [{name="batch",ty="&mut HudBatch",value="batch"}, {name="atlas",ty="&HudAtlas",value="atlas"}, {name="progress",ty="f32",value="self.progress"}]
