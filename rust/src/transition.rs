@@ -32,6 +32,7 @@ impl Transition {
         spin: f32,
         [yaw, pitch, fov]: [f32; 3],
         saved_yaw: Option<f32>,
+        home_fov: f32,
     ) -> (Camera, u8) {
         self.queued = true;
         let origin = *self.origin.get_or_insert(spin);
@@ -42,7 +43,7 @@ impl Transition {
         let camera = Camera::new(
             origin + delta * t,
             10. + (pitch - 10.) * t,
-            85. + (fov - 85.) * t,
+            home_fov + (fov - home_fov) * t,
         );
         (camera, (alpha * 255.).round() as u8)
     }
@@ -55,6 +56,7 @@ pub fn return_camera(
     [yaw, pitch, fov]: [f32; 3],
     saved: Option<f32>,
     spin: f32,
+    home_fov: f32,
 ) -> Camera {
     let t = ease(seconds / 0.72);
     let start = yaw - saved.unwrap_or(yaw);
@@ -62,7 +64,7 @@ pub fn return_camera(
     Camera::new(
         start + delta * t,
         pitch + (10. - pitch) * t,
-        fov + (85. - fov) * t,
+        fov + (home_fov - fov) * t,
     )
 }
 
@@ -83,21 +85,31 @@ impl Camera {
             tan: (fov.clamp(1., 179.).to_radians() * 0.5).tan(),
         }
     }
-    pub fn window(self, aspect: f32) -> Option<i32> {
-        // The upper and lower center rays bound the latitude when the
-        // view straddles the horizon. Fit the actual screen, including
-        // the 32-texel horizontal quantization and the atlas seam.
-        let top = self.uv(0.5, 0., aspect);
-        let bottom = self.uv(0.5, 1., aspect);
-        if top[1] > 0.5 || bottom[1] < 0.5 || top[1] * 1024. < 313.
-            || bottom[1] * 1024. > 825. || self.cos <= self.sin.abs() * self.tan {
+    pub fn window(self, aspect: f32) -> Option<crate::tiles::Window> {
+        // Looking over a pole needs longitudes on both sides of the camera.
+        if self.cos <= self.sin.abs() * self.tan {
             return None;
         }
-        let mid = ((0.5 + self.yaw) * 64.).round() as i32 * 32;
-        [0., 1.].into_iter().all(|y| [0., 1.].into_iter().all(|x| {
-            let u = self.uv(x, y, aspect)[0];
-            ((u - mid as f32 / 2048. + 0.5).rem_euclid(1.) - 0.5).abs() < 0.25
-        })).then_some(mid)
+        let center = ((0.5 + self.yaw) * 64.).round() as i32 * 32;
+        let (mut north, mut south) = (1.0f32, 0.0f32);
+        // The extreme latitudes lie on the centerline or at the corners.
+        for y in [0., 1.] {
+            for x in [0., 0.5, 1.] {
+                let [u, v] = self.uv(x, y, aspect);
+                if ((u - center as f32 / 2048. + 0.5).rem_euclid(1.) - 0.5).abs() >= 0.25 {
+                    return None;
+                }
+                north = north.min(v);
+                south = south.max(v);
+            }
+        }
+        // Move the strip with pitch. Wider views need more source rows,
+        // never a horizontal resolution drop. Align uploads to 16 rows.
+        let top = (north * 1024.).floor() as usize / 16 * 16;
+        let bottom = (south * 1024.).ceil() as usize;
+        let height = (bottom - top).div_ceil(16).clamp(32, 64) * 16;
+        let top = top.min(1024 - height);
+        Some(crate::tiles::Window { center, top, height })
     }
     pub fn uv(self, x: f32, y: f32, ratio: f32) -> [f32; 2] {
         let right = (2. * x - 1.) * ratio * self.tan;
@@ -165,7 +177,7 @@ mod tests {
             (0., Camera::new(-2., -23., 72.)),
             (0.72, Camera::new(1., 10., 85.)),
         ] {
-            let cam = return_camera(time, pose, Some(1.), 1.);
+            let cam = return_camera(time, pose, Some(1.), 1., 85.);
             for x in [0.1, 0.5, 0.9] {
                 let a = cam.uv(x, 0.4, 1.6);
                 let b = expected.uv(x, 0.4, 1.6);
@@ -178,7 +190,7 @@ mod tests {
         let now = Instant::now();
         let mut t = Transition::default();
         for i in 0..2 {
-            let (_, alpha) = t.camera(25., [125., 32., 70.], Some(95.));
+            let (_, alpha) = t.camera(25., [125., 32., 70.], Some(95.), 85.);
             assert_eq!(alpha, 255);
             t.presented(now + Duration::from_secs(i * 4));
         }
@@ -192,7 +204,7 @@ mod tests {
             seconds: 0.74,
             ..Default::default()
         };
-        let (camera, alpha) = t.camera(25., [125., 36., 70.], Some(95.));
+        let (camera, alpha) = t.camera(25., [125., 36., 70.], Some(95.), 85.);
         assert!(alpha > 0);
         let [u, v] = camera.uv(0.5, 0.5, 1.6);
         assert!((u - 0.5 - 30. / 360.).abs() < 0.0001);
@@ -205,6 +217,28 @@ mod tests {
         for yaw in [0., 90., 179., -196.] {
             assert!(Camera::new(yaw, 10., 85.).window(1.54).is_some());
             assert!(Camera::new(yaw, -75., 85.).window(1.54).is_none());
+        }
+    }
+    #[test]
+    fn custom_lenses_keep_the_same_projection_through_the_handoff() {
+        for fov in [30., 70., 84., 95., 110.] {
+            let mut transition = Transition::default();
+            let live = [179., 10., fov];
+            let home = Camera::new(179., 10., fov);
+            let (enter, _) = transition.camera(179., live, Some(0.), fov);
+            let leave = return_camera(0.72, live, Some(0.), 179., fov);
+            for ratio in [0.55, 1.54, 3.2] {
+                let tile = enter.window(ratio).expect("keep the high resolution view");
+                for x in [0., 0.5, 1.] {
+                    for y in [0., 0.5, 1.] {
+                        let point = home.uv(x, y, ratio);
+                        assert_eq!(enter.uv(x, y, ratio), point);
+                        assert_eq!(leave.uv(x, y, ratio), point);
+                        let [u, v] = crate::tiles::uv(point, Some(tile));
+                        assert!((0.0..=1.).contains(&u) && (0.0..=1.).contains(&v));
+                    }
+                }
+            }
         }
     }
     #[test]

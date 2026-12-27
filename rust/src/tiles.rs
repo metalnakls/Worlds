@@ -19,15 +19,23 @@ pub fn decode(mut data: Vec<u8>) -> Option<(Vec<u8>, Option<f32>, Option<[f64; 3
 }
 // The shared atlas has room for a 1024 x 512 window. Keep the original
 // texels while loading. Wide or steep views can use the complete sphere.
-pub fn tile(bytes: &[u8], center: Option<i32>) -> Vec<u8> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub center: i32,
+    pub top: usize,
+    pub height: usize,
+}
+pub fn tile(bytes: &[u8], center: Option<Window>) -> Vec<u8> {
     if bytes.len() == OLD {
         return bytes.to_vec();
     }
     let mut out = Vec::with_capacity(OLD);
-    if let Some(mid) = center {
+    if let Some(Window { center: mid, top, height }) = center {
         let x = (mid - W as i32 / 4).rem_euclid(W as i32) as usize;
         let first = (W - x).min(W / 2);
-        for row in bytes.chunks_exact(W * 4).skip(313).take(H / 2) {
+        for y in 0..H / 2 {
+            let source = top + (2 * y + 1) * height / H;
+            let row = &bytes[source * W * 4..(source + 1) * W * 4];
             out.extend_from_slice(&row[x * 4..(x + first) * 4]);
             out.extend_from_slice(&row[..(W / 2 - first) * 4]);
         }
@@ -40,11 +48,11 @@ pub fn tile(bytes: &[u8], center: Option<i32>) -> Vec<u8> {
     }
     out
 }
-pub fn uv([u, v]: [f32; 2], mid: Option<i32>) -> [f32; 2] {
-    if let Some(m) = mid {
+pub fn uv([u, v]: [f32; 2], mid: Option<Window>) -> [f32; 2] {
+    if let Some(Window { center: m, top, height }) = mid {
         [
             0.5 + 2. * ((u - m as f32 / W as f32 + 0.5).rem_euclid(1.) - 0.5),
-            (v * H as f32 - 313.) / 512.,
+            (v * H as f32 - top as f32) / height as f32,
         ]
     } else {
         [u, v]
@@ -75,9 +83,10 @@ mod tests {
     fn seam() {
         let mut b = vec![0; BYTES];
         b[313 * W * 4] = 42;
-        let t = tile(&b, Some(0));
+        let window = Some(Window { center: 0, top: 313, height: 512 });
+        let t = tile(&b, window);
         assert_eq!(t.len(), OLD);
         assert_eq!(t[512 * 4], 42);
-        assert!((uv([0.99, 0.5], Some(0))[0] - 0.48).abs() < 0.001);
+        assert!((uv([0.99, 0.5], window)[0] - 0.48).abs() < 0.001);
     }
 }

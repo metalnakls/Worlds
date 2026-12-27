@@ -1,6 +1,7 @@
 // The cold-start handoff builds its own progress HUD before the world exists.
 fn show_my_world_pending(game: &mut Game<'_>) -> std::ops::ControlFlow<Result<bool>> {
     use std::ops::ControlFlow::*;
+    mod_show_my_world::set_home_fov(game.settings.fov as f32);
     if game.pending_entry.is_none()
         || game.integrated_starting.is_some()
         || !game.on("show_my_world")

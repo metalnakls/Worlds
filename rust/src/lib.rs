@@ -120,7 +120,7 @@ struct Preview {
     saved_eye: Option<[f64; 3]>,
     live_eye: Option<[f64; 3]>,
     live: [f32; 3],
-    upload: Option<(Mode, usize, Option<i32>)>,
+    upload: Option<(Mode, usize, Option<tiles::Window>)>,
     joining: bool,
     returning: bool,
 }
@@ -206,7 +206,15 @@ pub fn presented() {
         v.transition.presented(Instant::now())
     }
 }
-pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Camera, u8,Option<i32>)> {
+// Home and the loading HUD can run before a world camera exists.
+static HOME_FOV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(70f32.to_bits());
+pub fn set_home_fov(fov: f32) {
+    if fov.is_finite() {
+        HOME_FOV.store(fov.clamp(1., 179.).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Camera, u8,Option<tiles::Window>)> {
+    let home_fov = f32::from_bits(HOME_FOV.load(std::sync::atomic::Ordering::Relaxed));
     let mut v = preview();
     if mode == Mode::Saving && !v.returning {
         return None;
@@ -258,7 +266,7 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     let t = v.motion;
     let spin = (t / 34.2).sin() * 68.4;
     let (camera, alpha) = if v.returning {
-        let camera = transition::return_camera(if fade { t } else { 0.72 }, v.live, v.saved_yaw, spin);
+        let camera = transition::return_camera(if fade { t } else { 0.72 }, v.live, v.saved_yaw, spin, home_fov);
         if mode == Mode::Home && (!fade || t >= 0.72) {
             v.returning = false
         }
@@ -266,10 +274,10 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     } else if mode == Mode::Enter {
         let live = v.live;
         let saved = v.saved_yaw;
-        v.transition.camera(spin, live, saved)
+        v.transition.camera(spin, live, saved, home_fov)
     } else {
         (
-            Camera::new(spin, 10., 85.),
+            Camera::new(spin, 10., home_fov),
             if mode == Mode::Home && fade && pixels.is_some() {
                 (255. * (t / 0.25).min(1.)) as u8
             } else {

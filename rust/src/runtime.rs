@@ -83,6 +83,6 @@ pub(super) fn leave(g: &Game<'_>) {
     let camera = g
         .locator_camera
         .map(|(_, y, p, f)| [y, p, f])
-        .unwrap_or([g.yaw, g.pitch, 70.]);
+        .unwrap_or([g.yaw, g.pitch, g.settings.fov as f32]);
     smw::leave(id, camera);
 }
