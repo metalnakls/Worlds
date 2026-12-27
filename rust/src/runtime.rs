@@ -23,9 +23,9 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
     // Warm the outgoing texture during pause, before teardown clears the player.
     smw::select(Some(id));
     if !smw::capture_enabled() { return; }
-    let Some(eye) = g.eye_position() else { return };
-    let yaw = g.yaw;
-    smw::begin(eye, move |faces| {
+    // Record the actual rendered camera, including third-person offsets.
+    let Some((eye, yaw, _, _)) = g.locator_camera else { return };
+    smw::begin(eye, paused, move |faces| {
         let pixels = horizon_client_render::gfx::cube_capture::equirect(
             &faces,
             smw::SIDE,
@@ -33,23 +33,26 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
             smw::WIDTH,
             smw::HEIGHT,
         );
-        if let Err(e) = smw::store(id, pixels, yaw) {
+        if let Err(e) = smw::store(id, pixels, yaw, eye) {
             log::warn!("Show My World: {e}");
         }
     });
 }
 pub(super) fn entry(g: &Game<'_>, batch: &mut HudBatch) {
     if smw::joining()
-        && !g.remote_screen_up() && g.pack_reload.is_none()
+        && !g.remote_screen_up() && g.player.is_some()
         && g.playing()
         && g.on("show_my_world")
-        && let Some((_, yaw, pitch, fov)) = g.locator_camera
+        && let Some((eye, yaw, pitch, fov)) = g.locator_camera
     {
-        smw::live_camera(yaw, pitch, fov);
+        // Do not reveal gameplay for a frame and then cover it again when
+        // a server pack finishes after the terrain has arrived.
+        smw::live_camera(eye, yaw, pitch, fov);
+        let mode = if g.pack_reload.is_some() { smw::Mode::Loading } else { smw::Mode::Enter };
         smw::panorama!(
             &g.gui.atlas,
             batch,
-            smw::Mode::Enter,
+            mode,
             horizon_client::font::Patch
         );
     }
@@ -71,6 +74,7 @@ fn world_id(g: &Game<'_>) -> Option<u64> {
 }
 
 pub(super) fn leave(g: &Game<'_>) {
+    PAUSED.set(false);
     smw::reset_seed();
     if !g.on("show_my_world") || g.title.is_some() || g.replay.playing() {
         return;

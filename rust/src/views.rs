@@ -6,14 +6,20 @@ fn show_my_world_views(views: &mut WorldViews<'_>) {
         *guard = None;
         return;
     }
-    let i = job.next;
-    let face = horizon_client_render::gfx::cube_capture::FACES[i];
-    let _ = views.push(WorldView::new(
-        smw::FIRST + i as u64,
-        job.eye.into(),
-        face.yaw,
-        face.pitch,
-        90.,
-        [smw::SIDE; 2],
-    ));
+    // A quick Save and Quit can leave only one paused frame. Submit the
+    // entire cube then. Spread background capture over six playing frames.
+    let end = if job.paused { 6 } else { job.next + 1 };
+    for i in job.next..end {
+        let face = horizon_client_render::gfx::cube_capture::FACES[i];
+        if views.push(WorldView::new(
+            smw::FIRST + i as u64,
+            job.eye.into(),
+            face.yaw,
+            face.pitch,
+            90.,
+            [smw::SIDE; 2],
+        )).is_err() {
+            break;
+        }
+    }
 }

@@ -1,7 +1,5 @@
 fn show_my_world_join_reload(
-    batch: &mut HudBatch,
     game: &crate::game::Game<'_>,
-    progress: f32,
     canceled: &mut bool,
 ) -> std::ops::ControlFlow<()> {
     use std::ops::ControlFlow::*;
@@ -13,9 +11,8 @@ fn show_my_world_join_reload(
     if !from_server && !game.remote_screen_up() && !mod_show_my_world::joining() {
         return Continue(());
     }
-    // Cancel only the branded overlay. The normal connection HUD owns the
-    // panorama, status and Cancel button, even on a first visit with no cache.
-    horizon_client::level_loading::draw_progress(batch, &game.gui.atlas, "", progress);
+    // The connection screen owns its status. A second progress-only batch
+    // is appended above every screen, even after the HUD becomes playable.
     *canceled = true;
     Break(())
 }

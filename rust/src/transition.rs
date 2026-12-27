@@ -83,6 +83,22 @@ impl Camera {
             tan: (fov.clamp(1., 179.).to_radians() * 0.5).tan(),
         }
     }
+    pub fn window(self, aspect: f32) -> Option<i32> {
+        // The upper and lower center rays bound the latitude when the
+        // view straddles the horizon. Fit the actual screen, including
+        // the 32-texel horizontal quantization and the atlas seam.
+        let top = self.uv(0.5, 0., aspect);
+        let bottom = self.uv(0.5, 1., aspect);
+        if top[1] > 0.5 || bottom[1] < 0.5 || top[1] * 1024. < 313.
+            || bottom[1] * 1024. > 825. || self.cos <= self.sin.abs() * self.tan {
+            return None;
+        }
+        let mid = ((0.5 + self.yaw) * 64.).round() as i32 * 32;
+        [0., 1.].into_iter().all(|y| [0., 1.].into_iter().all(|x| {
+            let u = self.uv(x, y, aspect)[0];
+            ((u - mid as f32 / 2048. + 0.5).rem_euclid(1.) - 0.5).abs() < 0.25
+        })).then_some(mid)
+    }
     pub fn uv(self, x: f32, y: f32, ratio: f32) -> [f32; 2] {
         let right = (2. * x - 1.) * ratio * self.tan;
         let down = (2. * y - 1.) * self.tan;
@@ -183,6 +199,13 @@ mod tests {
         assert!((v - 0.7).abs() < 0.0001);
         let flat = Camera::new(0., 0., 70.);
         assert!((flat.uv(0.5, 1., 1.6)[1] - 0.5 - 35. / 180.).abs() < 0.0001)
+    }
+    #[test]
+    fn window_covers_loading_and_skips_poles() {
+        for yaw in [0., 90., 179., -196.] {
+            assert!(Camera::new(yaw, 10., 85.).window(1.54).is_some());
+            assert!(Camera::new(yaw, -75., 85.).window(1.54).is_none());
+        }
     }
     #[test]
     fn rear_seam_does_not_smear() {

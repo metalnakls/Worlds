@@ -74,7 +74,7 @@ pub fn key(server: bool, id: &str) -> u64 {
 fn path(id: u64) -> PathBuf {
     PathBuf::from("cache/panoramas").join(format!("{id:016x}.rgba"))
 }
-pub fn store(id: u64, pixels: Vec<u8>, yaw: f32) -> std::io::Result<()> {
+pub fn store(id: u64, pixels: Vec<u8>, yaw: f32, eye: [f64; 3]) -> std::io::Result<()> {
     use std::io::Write;
     if pixels.len() != LEN {
         return Err(std::io::ErrorKind::InvalidData.into());
@@ -85,7 +85,12 @@ pub fn store(id: u64, pixels: Vec<u8>, yaw: f32) -> std::io::Result<()> {
     let result = f
         .write_all(&pixels)
         .and_then(|_| f.write_all(&yaw.to_le_bytes()))
-        .and_then(|_| fs::rename(&tmp, file));
+        .and_then(|_| {
+            for axis in eye {
+                f.write_all(&axis.to_le_bytes())?;
+            }
+            fs::rename(&tmp, file)
+        });
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -94,21 +99,26 @@ pub fn store(id: u64, pixels: Vec<u8>, yaw: f32) -> std::io::Result<()> {
         if p.id == Some(id) {
             p.pixels = Some(pixels.into());
             p.saved_yaw = Some(yaw);
+            p.saved_eye = Some(eye);
             p.pending = None;
             p.upload = None;
         }
     }
     result
 }
+type Loaded = (Arc<[u8]>, Option<f32>, Option<[f64; 3]>);
+
 #[derive(Default)]
 struct Preview {
     id: Option<u64>,
     pixels: Option<Arc<[u8]>>,
-    pending: Option<mpsc::Receiver<Option<(Arc<[u8]>, Option<f32>)>>>,
+    pending: Option<mpsc::Receiver<Option<Loaded>>>,
     last_draw: Option<Instant>,
     motion: f32,
     transition: Transition,
     saved_yaw: Option<f32>,
+    saved_eye: Option<[f64; 3]>,
+    live_eye: Option<[f64; 3]>,
     live: [f32; 3],
     upload: Option<(Mode, usize, Option<i32>)>,
     joining: bool,
@@ -149,10 +159,10 @@ pub fn select(id: Option<u64>) {
             let p = path(id);
             let data = fs::symlink_metadata(&p)
                 .ok()
-                .filter(|m| m.is_file() && m.len() <= (LEN + 4) as u64)
+                .filter(|m| m.is_file() && m.len() <= (LEN + tiles::TRAILER) as u64)
                 .and_then(|_| fs::read(p).ok())
                 .and_then(tiles::decode)
-                .map(|(bytes,yaw)| (Arc::from(bytes),yaw));
+                .map(|(bytes, yaw, eye)| (Arc::from(bytes), yaw, eye));
             let _ = tx.send(data);
         });
 }
@@ -161,6 +171,7 @@ pub fn join(id: u64) {
     let mut v = preview();
     v.returning = false;
     v.transition = Transition::default();
+    v.live_eye = None;
     v.joining = true;
     JOINING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -181,8 +192,10 @@ pub enum Mode {
     Saving,
     Enter,
 }
-pub fn live_camera(yaw: f32, pitch: f32, fov: f32) {
-    preview().live = [yaw, pitch, fov];
+pub fn live_camera(eye: [f64; 3], yaw: f32, pitch: f32, fov: f32) {
+    let mut v = preview();
+    v.live_eye = Some(eye);
+    v.live = [yaw, pitch, fov];
 }
 pub fn presented() {
     if !joining() {
@@ -202,15 +215,10 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
         return None;
     }
     let fade = FADE.load(std::sync::atomic::Ordering::Relaxed);
-    if mode == Mode::Enter && (!fade || v.transition.seconds >= 0.94) {
-        JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
-        v.joining = false;
-        return None;
-    }
     if let Some(rx) = &v.pending {
         match rx.try_recv() {
             Ok(data) => {
-                if let Some((pixels, yaw)) = data {
+                if let Some((pixels, yaw, eye)) = data {
                     // Replace even a same-size fallback on the same atlas.
                     v.upload = None;
                     if v.pixels.is_none() && v.last_draw.is_some() {
@@ -219,11 +227,24 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
                     }
                     v.pixels = Some(pixels);
                     v.saved_yaw = yaw;
+                    v.saved_eye = eye;
                 }
                 v.pending = None
             }
             Err(mpsc::TryRecvError::Disconnected) => v.pending = None,
             Err(_) => {}
+        }
+    }
+    if mode == Mode::Enter {
+        // A server can move a player between visits. Do not fly the camera
+        // into a room that isn't the one behind the first playable frame.
+        let close = v.saved_eye.zip(v.live_eye).is_some_and(|(a, b)| {
+            a.into_iter().zip(b).map(|(x,y)| (x-y).powi(2)).sum::<f64>() <= 1.
+        });
+        if !fade || !close || v.transition.seconds >= 0.94 {
+            JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
+            v.joining = false;
+            return None;
         }
     }
     let pixels = v.pixels.clone();
@@ -236,7 +257,6 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     }
     let t = v.motion;
     let spin = (t / 34.2).sin() * 68.4;
-    let idle = mode == Mode::Home && !v.returning;
     let (camera, alpha) = if v.returning {
         let camera = transition::return_camera(if fade { t } else { 0.72 }, v.live, v.saved_yaw, spin);
         if mode == Mode::Home && (!fade || t >= 0.72) {
@@ -257,7 +277,11 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
             },
         )
     };
-    let tile = (idle && pixels.as_ref().is_some_and(|p| p.len()==LEN) && aspect <= 3.5).then(|| ((0.5+spin/360.)*64.).round() as i32*32);
+    let tile = if pixels.as_ref().is_some_and(|p| p.len() == LEN) {
+        camera.window(aspect)
+    } else {
+        None
+    };
     let stamp=(mode,atlas,tile);
     let send = v.upload.replace(stamp)!=Some(stamp);
     let patch = send.then(|| match pixels {
@@ -354,10 +378,13 @@ mod tests {
         join(id);
         assert_eq!(view(Mode::Loading, 1, 1.5).unwrap().0.unwrap(), sky);
         assert!(view(Mode::Loading, 1, 1.5).unwrap().0.is_none());
-        send.send(Some((vec![0; LEN].into(), Some(45.)))).unwrap();
+        send.send(Some((vec![0; LEN].into(), Some(45.), Some([1., 2., 3.])))).unwrap();
         assert_eq!(view(Mode::Loading, 1, 1.5).unwrap().0.unwrap(), vec![0; tiles::OLD]);
         assert!(preview().pending.is_none());
-        preview().joining = false;
+        assert!(view(Mode::Loading, 1, 1.5).unwrap().3.is_some());
+        live_camera([5., 2., 3.], 0., 0., 80.);
+        assert!(view(Mode::Enter, 1, 1.5).is_none());
+        assert!(!joining());
         assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_some());
         select(Some(id));
         assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_none());
@@ -365,6 +392,8 @@ mod tests {
         // The player can exist before terrain is ready. Both the resource
         // overlay and terrain background still need the same selection.
         join(id);
+        live_camera([1., 2., 3.], 0., 0., 80.);
+        assert!(view(Mode::Enter, 2, 1.5).is_some());
         preview().transition.seconds = 1.0;
         assert!(view(Mode::Enter, 2, 1.5).is_none());
         assert!(!joining());
@@ -404,18 +433,19 @@ pub struct Capture {
     pub eye: [f64; 3],
     pub last_face: Instant,
     pub next: usize,
+    pub paused: bool,
     pub send: mpsc::Sender<(usize, Vec<u8>)>,
 }
 pub static JOB: Mutex<Option<Capture>> = Mutex::new(None);
 pub fn job() -> std::sync::MutexGuard<'static, Option<Capture>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
 }
-pub fn begin(eye: [f64; 3], work: impl FnOnce(Faces) + Send + 'static) {
+pub fn begin(eye: [f64; 3], paused: bool, work: impl FnOnce(Faces) + Send + 'static) {
     let (tx, rx) = mpsc::channel::<(usize, Vec<u8>)>();
     let mut job = job();
     if job
         .as_ref()
-        .is_some_and(|j| j.last_face.elapsed().as_secs() < 4)
+        .is_some_and(|j| (!paused || j.paused) && j.last_face.elapsed().as_secs() < 4)
     {
         return;
     }
@@ -439,6 +469,7 @@ pub fn begin(eye: [f64; 3], work: impl FnOnce(Faces) + Send + 'static) {
             eye,
             last_face: Instant::now(),
             next: 0,
+            paused,
             send: tx,
         })
     }
@@ -489,7 +520,7 @@ pub fn seed_due(id: u64) -> bool {
     }
     let saved = fs::symlink_metadata(path(id)).is_ok_and(|m| {
         let bytes = m.len() as usize;
-        m.is_file() && [LEN, LEN+4, tiles::OLD, tiles::OLD+4].contains(&bytes)
+        m.is_file() && bytes == LEN + tiles::TRAILER
     });
     seed.attempts = if saved { RETRIES.len() } else { seed.attempts + 1 };
     SEED.set(Some(seed));

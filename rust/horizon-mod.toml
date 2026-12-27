@@ -27,13 +27,6 @@ bindings = [{name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *se
 
 
 [[native.mixin]]
-id = "entry"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::render_gui_post::Game<'_>::native_render_gui_post"
-helper = "src/entry.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "draw"}]
-
-[[native.mixin]]
 id = "backdrop"
 kind = "HEAD"
 target = "horizon_client::game::hud::Game<'_>::draw_menu_backdrop"
@@ -104,7 +97,7 @@ kind = "HEAD"
 cancellable = true
 target = "horizon_client::game::native_hooks::reload_overlay::Game<'_>::native_reload_overlay"
 helper = "src/join_reload.rs"
-bindings = [{name="batch",ty="&mut HudBatch",value="draw"}, {name="game",ty="&crate::game::Game<'_>",value="self"}, {name="progress",ty="f32",value="progress"}, {name="canceled",ty="&mut bool",value="canceled"}]
+bindings = [{name="game",ty="&crate::game::Game<'_>",value="self"}, {name="canceled",ty="&mut bool",value="canceled"}]
 
 [[native.mixin]]
 id = "server_preview"
