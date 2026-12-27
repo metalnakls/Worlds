@@ -2,7 +2,7 @@ fn show_my_world_views(views: &mut WorldViews<'_>) {
     use mod_show_my_world as smw;
     let mut guard = smw::job();
     let Some(job) = guard.as_ref() else { return };
-    if job.started.elapsed().as_secs() >= 4 {
+    if job.last_face.elapsed().as_secs() >= 4 {
         *guard = None;
         return;
     }

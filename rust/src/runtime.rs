@@ -16,7 +16,7 @@ pub(super) fn frame(g: &mut Game<'_>, _: std::time::Duration) {
     if !g.on("show_my_world") || g.panorama.is_some() || g.title.is_some() {return;}
     let Some(id) = world_id(g) else { return };
     // A quick disconnect can close the world before all six paused frames.
-    // Seed a missing server preview after terrain has settled, once per join.
+    // Seed a missing preview after terrain settles. Retry incomplete captures.
     if !paused {
         if !smw::capture_enabled() || !smw::seed_due(id) { return; }
     }

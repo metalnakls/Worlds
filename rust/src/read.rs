@@ -13,6 +13,7 @@ fn show_my_world_read(view: &mut WorldViewDrawn<'_>) {
         }
         let tx = job.send.clone();
         job.next += 1;
+        job.last_face = std::time::Instant::now();
         if job.next == 6 {
             *guard = None;
         }

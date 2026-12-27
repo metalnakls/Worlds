@@ -1,3 +1,4 @@
+mod first_visit;
 pub mod transition;
 pub mod tiles;
 use std::{
@@ -125,9 +126,6 @@ fn invalidate_upload() {
     // The texture can be replaced while its atlas keeps the same address.
     preview().upload = None;
 }
-pub fn reading_preview() -> bool {
-    preview().pending.is_some()
-}
 pub fn select(id: Option<u64>) {
     let mut v = preview();
     // Home temporarily has no selection while MCUI reads the world list.
@@ -213,6 +211,12 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
         match rx.try_recv() {
             Ok(data) => {
                 if let Some((pixels, yaw)) = data {
+                    // Replace even a same-size fallback on the same atlas.
+                    v.upload = None;
+                    if v.pixels.is_none() && v.last_draw.is_some() {
+                        // The fallback was already presented. Do not fade from black again.
+                        v.motion = v.motion.max(0.25);
+                    }
                     v.pixels = Some(pixels);
                     v.saved_yaw = yaw;
                 }
@@ -222,12 +226,7 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
             Err(_) => {}
         }
     }
-    if mode == Mode::Enter && v.pending.is_none() && v.pixels.is_none() {
-        JOINING.store(false, std::sync::atomic::Ordering::Relaxed);
-        v.joining = false;
-        return None;
-    }
-    let pixels = v.pixels.clone()?;
+    let pixels = v.pixels.clone();
     let now = Instant::now();
     if let Some(last) = v.last_draw.replace(now) {
         v.motion += now
@@ -251,17 +250,21 @@ pub fn view(mode: Mode, atlas: usize, aspect:f32) -> Option<(Option<Vec<u8>>, Ca
     } else {
         (
             Camera::new(spin, 10., 85.),
-            if mode == Mode::Home && fade {
+            if mode == Mode::Home && fade && pixels.is_some() {
                 (255. * (t / 0.25).min(1.)) as u8
             } else {
                 255
             },
         )
     };
-    let tile = (idle && pixels.len()==LEN && aspect <= 3.5).then(|| ((0.5+spin/360.)*64.).round() as i32*32);
+    let tile = (idle && pixels.as_ref().is_some_and(|p| p.len()==LEN) && aspect <= 3.5).then(|| ((0.5+spin/360.)*64.).round() as i32*32);
     let stamp=(mode,atlas,tile);
     let send = v.upload.replace(stamp)!=Some(stamp);
-    Some((send.then(||tiles::tile(&pixels,tile)), camera, alpha,tile))
+    let patch = send.then(|| match pixels {
+        Some(bytes) => tiles::tile(&bytes, tile),
+        None => first_visit::SKY.clone(),
+    });
+    Some((patch, camera, alpha, tile))
 }
 #[macro_export]
 macro_rules! panorama {
@@ -273,8 +276,7 @@ macro_rules! panorama {
             let view = $crate::view(mode, a as *const _ as usize,b.physical_size[0] as f32/b.physical_size[1].max(1) as f32);
             // Keep the stock panorama from flashing through asynchronous reads and fades.
             if matches!(mode, $crate::Mode::Home | $crate::Mode::Loading)
-                && (view.as_ref().is_some_and(|(_, _, alpha, _)| *alpha < 255)
-                    || (view.is_none() && $crate::reading_preview()))
+                && view.as_ref().is_some_and(|(_, _, alpha, _)| *alpha < 255)
             {
                 let start = b.vertices.len();
                 let [w, h] = b.physical_size.map(|n| n as f32 / b.scale);
@@ -343,11 +345,20 @@ mod tests {
         let id = key(true, "test.invalid");
         let (send, receive) = mpsc::channel();
         *preview() = Preview { id: Some(id), pending: Some(receive), ..Default::default() };
-        assert!(view(Mode::Home, 1, 1.5).is_none());
-        assert!(reading_preview());
+        // The destination is still reading. Both Home and terrain loading
+        // get a panorama and repeated frames reuse the atlas upload.
+        let sky = view(Mode::Home, 1, 1.5).unwrap().0.unwrap();
+        assert_eq!(sky.len(), tiles::OLD);
+        assert_ne!(sky[..4], sky[sky.len()-4..]);
+        assert!(preview().pending.is_some());
+        join(id);
+        assert_eq!(view(Mode::Loading, 1, 1.5).unwrap().0.unwrap(), sky);
+        assert!(view(Mode::Loading, 1, 1.5).unwrap().0.is_none());
         send.send(Some((vec![0; LEN].into(), Some(45.)))).unwrap();
+        assert_eq!(view(Mode::Loading, 1, 1.5).unwrap().0.unwrap(), vec![0; tiles::OLD]);
+        assert!(preview().pending.is_none());
+        preview().joining = false;
         assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_some());
-        assert!(!reading_preview());
         select(Some(id));
         assert!(view(Mode::Home, 1, 1.5).unwrap().0.is_none());
         assert!(view(Mode::Home, 2, 1.5).unwrap().0.is_some());
@@ -366,7 +377,8 @@ mod tests {
         assert!(view(Mode::Loading, 3, 1.5).unwrap().0.is_none());
         assert!(joining());
         select(None);
-        assert!(view(Mode::Home, 1, 1.5).is_none());
+        assert_eq!(view(Mode::Home, 1, 1.5).unwrap().0.unwrap(), sky);
+        assert!(preview().pixels.is_none());
     }
     #[test]
     fn bounds() {
@@ -390,7 +402,7 @@ pub const FIRST: u64 = 0x534d57000000;
 pub type Faces = [Vec<u8>; 6];
 pub struct Capture {
     pub eye: [f64; 3],
-    pub started: Instant,
+    pub last_face: Instant,
     pub next: usize,
     pub send: mpsc::Sender<(usize, Vec<u8>)>,
 }
@@ -403,7 +415,7 @@ pub fn begin(eye: [f64; 3], work: impl FnOnce(Faces) + Send + 'static) {
     let mut job = job();
     if job
         .as_ref()
-        .is_some_and(|j| j.started.elapsed().as_secs() < 4)
+        .is_some_and(|j| j.last_face.elapsed().as_secs() < 4)
     {
         return;
     }
@@ -425,7 +437,7 @@ pub fn begin(eye: [f64; 3], work: impl FnOnce(Faces) + Send + 'static) {
     if result.is_ok() {
         *job = Some(Capture {
             eye,
-            started: Instant::now(),
+            last_face: Instant::now(),
             next: 0,
             send: tx,
         })
@@ -447,11 +459,52 @@ static CAPTURE: AtomicBool = AtomicBool::new(true);
 static FADE: AtomicBool = AtomicBool::new(true);
 pub fn capture_enabled() -> bool { CAPTURE.load(std::sync::atomic::Ordering::Relaxed) }
 
-thread_local!{static SEED:std::cell::Cell<Option<(u64,Instant,bool)>>=const{std::cell::Cell::new(None)};}
-pub fn reset_seed(){SEED.set(None);}
-pub fn seed_due(id:u64)->bool{
- let Some((key,start,done))=SEED.get().filter(|v|v.0==id) else {SEED.set(Some((id,Instant::now(),false)));return false;};
- if done || start.elapsed().as_secs()<8 || job().is_some(){return false;}
- SEED.set(Some((key,start,true)));
- !fs::metadata(path(id)).is_ok_and(|m|m.len()==(LEN+4) as u64)
+// Only a completed write ends automatic seeding. A slow disk or GPU can
+// abandon a capture even after all six passes have been requested.
+#[derive(Clone, Copy)]
+struct Seed {
+    key: u64,
+    since: Instant,
+    attempts: usize,
+}
+const RETRIES: [u64; 3] = [8, 20, 45];
+thread_local! {
+    static SEED: std::cell::Cell<Option<Seed>> = const { std::cell::Cell::new(None) };
+}
+pub fn reset_seed() {
+    SEED.set(None);
+    // Never complete the previous destination's partial cube with new terrain.
+    job().take();
+}
+pub fn seed_due(id: u64) -> bool {
+    let mut seed = SEED.get().filter(|s| s.key == id).unwrap_or_else(|| {
+        let started = Seed { key: id, since: Instant::now(), attempts: 0 };
+        SEED.set(Some(started));
+        started
+    });
+    let Some(&after) = RETRIES.get(seed.attempts) else { return false };
+    if seed.since.elapsed().as_secs() < after { return false }
+    if job().as_ref().is_some_and(|job| job.last_face.elapsed().as_secs() < 4) {
+        return false
+    }
+    let saved = fs::symlink_metadata(path(id)).is_ok_and(|m| {
+        let bytes = m.len() as usize;
+        m.is_file() && [LEN, LEN+4, tiles::OLD, tiles::OLD+4].contains(&bytes)
+    });
+    seed.attempts = if saved { RETRIES.len() } else { seed.attempts + 1 };
+    SEED.set(Some(seed));
+    !saved
+}
+
+#[test]
+fn an_incomplete_seed_retries_with_a_limit() {
+    let key = key(true, "missing.invalid:65527");
+    let start = Instant::now();
+    for (n, delay) in RETRIES.iter().enumerate() {
+        SEED.set(Some(Seed { key, since:start - std::time::Duration::from_secs(*delay), attempts:n }));
+        assert!(seed_due(key));
+        assert!(!seed_due(key));
+    }
+    assert!(!seed_due(key.wrapping_add(1)));
+    reset_seed();
 }
